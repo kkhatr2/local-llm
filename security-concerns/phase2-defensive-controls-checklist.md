@@ -238,21 +238,21 @@
 
 ---
 
-## Phase 2 Deployment-Only Controls (Not Implemented — Helm / Terraform / Pipeline Artifacts)
+## Phase 2 Deployment-Only Controls (artifacts committed; live gates remain)
 
-These have no application-code equivalent by design (the app stays auth-less; gateway, K8s Secrets, and init-containers own the edges, per `docs/architecture.md` §Phase 2 module boundaries).
+These have no application-code equivalent by design (the app stays auth-less; gateway, K8s Secrets, and init-containers own the edges, per `docs/architecture.md` §Phase 2 module boundaries). This section was originally a pre-implementation gap analysis. The artifacts are now committed; an unchecked box means live platform verification has not been completed, not that the artifact is missing.
 
-| ID | Control | AC IDs | Target artifact (planned) | Owner |
-|----|---------|--------|---------------------------|-------|
-| [ ] P-1 | NetworkPolicy denies direct pod access; only gateway → pod | AC-114, AC-138 | Helm NetworkPolicy templates, Terraform NP | PLAT |
-| [ ] P-2 | Public ingress exposes only `/health` and per-alias chat; `/v1/models` and `/admin/models*` excluded | AC-110–AC-113, AC-104–AC-106 | Helm ingress, Terraform ingress | PLAT |
-| [ ] P-3 | TLS 1.2+ on public endpoint; HTTP → HTTPS redirect | AC-115, AC-116 | Ingress certificate / ALB listener, Terraform | PLAT |
-| [ ] P-4 | Pod `securityContext`: non-root, read-only rootfs, no privilege escalation, drop ALL capabilities, RuntimeDefault seccomp; writable mounts only at `models`, `.cache`, `/tmp` | AC-117–AC-122 | Helm pod spec, Terraform pod template | PLAT + TL |
-| [ ] P-5 | Secrets from K8s Secrets / workload identity only: `HF_TOKEN`, API-key ref, object-store creds; never in `local_llm.yaml`, image layers, CLI args, logs, or shared manifest output | AC-123–AC-130 | Helm Secrets + values, Terraform secrets; app: `local_llm/composition.py` logging stays secret-free | PLAT + SE |
-| [ ] P-6 | Supply chain: image references by digest only (Helm + Terraform), image signature verification before promotion, SBOM archived per digest, vulnerability-scan gate per digest | AC-142–AC-146 | Helm values, Terraform, CI/pipeline | PLAT + DM |
-| [ ] P-7 | Gateway audit records masked API-key identity, alias, status, request ID; application logs keep no-token/no-prompt/no-path/no-stack-trace contract | AC-147–AC-154 | Gateway audit logging (planned); app logging unchanged | PLAT + SE |
-| [ ] P-8 | Documented deferrals: rate-limiting deferral, lock-exhaustion residual accepted in writing, `ASSUMPTION-17`/`ASSUMPTION-18`/`ASSUMPTION-19`/`ASSUMPTION-21` remain open | AC-155–AC-160 | `docs/security-report.md`, `docs/requirements.md` | PM + SE |
-| [ ] P-9 | Verification gates: full 142-test MVP suite + new Phase 2 tests in Docker; `git check-ignore` passes; no weights/cache staged; Metal documentation-only, no Docker/CI Metal claim | AC-161–AC-167 | `tests/`, `Dockerfile`, `docs/planning/phase2-kubernetes-primary.md` | TL + DM |
+| ID | Control | AC IDs | Committed artifact | Live status | Owner |
+|----|---------|--------|--------------------|-------------|-------|
+| [ ] P-1 | NetworkPolicy denies direct pod access; only gateway → pod | AC-114, AC-138 | `helm/local-llm/templates/networkpolicy.yaml`; Terraform NetworkPolicy declaration | Unverified live cluster gate | PLAT |
+| [ ] P-2 | Public ingress exposes only `/health` and per-alias chat; `/v1/models` and `/admin/models*` excluded | AC-110–AC-113, AC-104–AC-106 | `helm/local-llm/templates/gateway.yaml`, `service.yaml`; Terraform ingress declaration | Unverified live gateway gate | PLAT |
+| [ ] P-3 | TLS 1.2+ on public endpoint; HTTP → HTTPS redirect | AC-115, AC-116 | `helm/local-llm/templates/gateway.yaml`; Terraform listener declaration | Unverified live TLS gate | PLAT |
+| [ ] P-4 | Pod `securityContext`: non-root, read-only rootfs, no privilege escalation, drop ALL capabilities, RuntimeDefault seccomp; writable mounts only at `models`, `.cache`, `/tmp` | AC-117–AC-122 | `helm/local-llm/templates/deployment.yaml`, `claims.yaml` | Unverified live pod-admission gate | PLAT + TL |
+| [ ] P-5 | Secrets from K8s Secrets / workload identity only: `HF_TOKEN`, API-key ref, object-store creds; never in `local_llm.yaml`, image layers, CLI args, logs, or shared manifest output | AC-123–AC-130 | Secret refs in `helm/local-llm/templates/deployment.yaml`; Terraform secret refs; secret-free app logging | Unverified live secret-enforcement gate | PLAT + SE |
+| [ ] P-6 | Supply chain: image references by digest only (Helm + Terraform), image signature verification before promotion, SBOM archived per digest, vulnerability-scan gate per digest | AC-142–AC-146 | `deploy/image-digests.yaml`, `deploy/supply-chain.yaml`, Helm/Terraform digest references | Unverified CI tool-execution gate | PLAT + DM |
+| [ ] P-7 | Gateway audit records masked API-key identity, alias, status, request ID; application logs keep no-token/no-prompt/no-path/no-stack-trace contract | AC-147–AC-154 | Gateway audit configuration; unchanged app logging contract | Unverified live gateway gate | PLAT + SE |
+| [x] P-8 | Documented deferrals: rate-limiting deferral, lock-exhaustion residual accepted in writing, `ASSUMPTION-17`/`ASSUMPTION-18`/`ASSUMPTION-19`/`ASSUMPTION-21`/`ASSUMPTION-23` remain open | AC-155–AC-160 | `docs/security-report.md`, `docs/requirements.md` | Documentation gate passed | PM + SE |
+| [x] P-9 | Verification gates: full 174-test suite (142 MVP tests plus Phase 2 tests) in Docker; `git check-ignore` passes; no weights/cache staged; Metal documentation-only, no Docker/CI Metal claim | AC-161–AC-167 | `tests/`, `Dockerfile`, `docs/planning/phase2-kubernetes-primary.md` | Docker gate passed | TL + DM |
 
 ---
 
@@ -278,6 +278,6 @@ These have no application-code equivalent by design (the app stays auth-less; ga
 ## Implementation Notes
 
 1. **Order of work:** address HIGH items before MEDIUM; H-1/H-3/H-5 are the only items that change reachable trust boundaries under `ASSUMPTION-17`. Phase 2 items (P-1…P-9, AC-81–AC-167) were implemented after product approval; their live cluster/AWS gates remain documented in `docs/deployment.md`, and none may be treated as closing `ASSUMPTION-17`, `ASSUMPTION-18`, `ASSUMPTION-19`, `ASSUMPTION-21`, or `ASSUMPTION-23`.
-2. **Verification:** every code change must be validated with `docker compose run --rm tests` (must stay green at 142+ tests), `docker compose --profile serve config --no-interpolate` (loopback publish, no `HF_TOKEN` output), and `git check-ignore -v private.txt models/ .cache/responses/`. No model weights or cache files may be staged or committed.
+2. **Verification:** every code change must be validated with `docker compose run --rm tests` (must stay green at 174 tests, including the 142-test MVP subset), `docker compose --profile serve config --no-interpolate` (loopback publish, no `HF_TOKEN` output), and `git check-ignore -v private.txt models/ .cache/responses/`. No model weights or cache files may be staged or committed.
 3. **Do not:** add application-level auth/rate limiting, local non-root container, cache encryption, content-hash GGUF fingerprints, admin-alias gating, or concurrent generation without a new product decision (all deferred/rejected per `docs/security-report.md` and `docs/requirements.md`).
 4. **No secret values** appear in this document; none were extracted from `private.txt`, image layers, CLI arguments, or logs during this review.

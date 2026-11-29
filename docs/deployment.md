@@ -8,13 +8,13 @@ unchanged except for additive digest metadata used by promotion tooling.
 
 | Path | Purpose |
 |---|---|
-| `deploy/image-digests.yaml` | Canonical CPU/CUDA digest pins. CI replaces placeholders only after signature, SBOM, and vulnerability gates pass. |
+| `deploy/image-digests.yaml` | Canonical CPU/CUDA digest pins. Platform CI is expected to replace placeholders only after signature, SBOM, and vulnerability gates pass; the gate tools are declared but not executed in this repository. |
 | `Dockerfile` | Digest-pinned CPU image built from `environment-linux-64.lock`. |
 | `Dockerfile.cuda` | Digest-pinned CUDA image built from `environment-cuda-64.lock`. |
 | `helm/local-llm/` | Provider-neutral Kubernetes chart. |
 | `terraform/aws/` | AWS EKS reference module: VPC, private EKS endpoint, CPU/GPU node groups, S3 weights bucket, IRSA, Gateway release, and NetworkPolicy. |
 | `deploy/supply-chain.yaml` | Cosign/Syft/Grype promotion gates. |
-| `scripts/verify-phase2.sh` | Verification entry point. |
+| `scripts/verify-phase2.sh` | Docker-only verification entry point; platform CLI gates are separate. |
 
 `helm/local-llm/files/local_llm.yaml` is a byte-for-byte copy of the repository
 `local_llm.yaml`. The ConfigMap is rendered from that file, so runtime settings
@@ -50,6 +50,8 @@ the optional `private.txt` `env_file` wiring. It does not enable ingress or
 object-storage sync.
 
 ## Kubernetes
+
+The commands below are platform CLI examples. Run them only inside the approved containerized tool environment; Helm/Terraform CLI execution and live cluster access are platform gates, not host-side project verification steps.
 
 ```bash
 helm lint helm/local-llm
@@ -87,6 +89,8 @@ manifest, or application logs.
 
 ## AWS reference
 
+The Terraform commands below are platform gates executed in the approved containerized tool environment with AWS credentials; they are not part of the Docker-only Python test gate.
+
 ```bash
 terraform -chdir=terraform/aws init
 terraform -chdir=terraform/aws plan
@@ -104,18 +108,20 @@ CUDA image flavor; there is no silent CUDA-to-CPU fallback.
 bash scripts/verify-phase2.sh
 ```
 
-The Docker test gate always runs. `helm` and `terraform` checks run only when
-those CLIs are installed on the operator host; the Python artifact tests always
-verify the committed files and digest parity.
+`scripts/verify-phase2.sh` runs the Docker-only Python artifact gate, Compose
+configuration check, and Git hygiene checks. It does not invoke host CLIs.
+Python artifact tests verify committed chart/module files and digest parity;
+Helm/Terraform CLI execution is a separate platform gate.
 
-Verification performed for this change: `docker compose run --rm tests` passed
-174 tests; `docker compose --profile serve config --no-interpolate` succeeded;
-`docker build -f Dockerfile.cuda -t local-llm-api-cuda:build .` succeeded from
-the digest-pinned base and committed lock, and importing `llama_cpp` in that
-image printed `0.3.37`; `helm lint helm/local-llm`, `helm template`, and
-client-only `helm install --dry-run=client --disable-openapi-validation`
-rendered 11 resources from the chart; and `terraform init -backend=false`,
-`terraform validate`, and `terraform fmt -check` succeeded in Docker using
+Historical verification evidence for this change: `docker compose run --rm tests`
+passed 174 tests; `docker compose --profile serve config --no-interpolate`
+succeeded; `docker build -f Dockerfile.cuda -t local-llm-api-cuda:build .`
+succeeded from the digest-pinned base and committed lock, and importing
+`llama_cpp` in that image printed `0.3.37`; containerized tooling ran
+`helm lint helm/local-llm`, `helm template`, and client-only
+`helm install --dry-run=client --disable-openapi-validation` to render 11
+resources from the chart; and `terraform init -backend=false`,
+`terraform validate`, and `terraform fmt -check` succeeded in that tooling using
 Terraform 1.9.8 with the pinned AWS provider 5.61.0. The Helm client-only dry
 run used a local fake discovery endpoint and disabled OpenAPI schema validation
 because no cluster schema was available. A real cluster smoke still requires a Gateway API

@@ -12,14 +12,14 @@
 
 Implement the smallest additive Phase 2 surface that makes `AC-81`–`AC-167` observable, while preserving every MVP contract:
 
-- No existing `local_llm.yaml` key, route, error envelope, or `local_llm/` module contract changes.
+- No existing `local_llm.yaml` key, route, error envelope, or `local_llm/` module contract changes its MVP meaning; Phase 2 added `server.max_request_body_bytes`, `resources.cuda_vram_limit_gb`, `cache.scope`, and `registry.object_storage.endpoint`.
 - `local Compose` stays loopback-only (`127.0.0.1:8000`), unchanged.
 - The 142-test MVP baseline within the 174-test gate (`docker compose run --rm tests`) stays green (`AC-161`).
 - Application code stays auth-less: no API-key validation, no secrets-manager calls, no object-storage I/O in the request path (`AC-109`, `AC-129`). Gateway, K8s Secrets, and init-containers own those edges.
 - One resident model instance per process; serialized generation; one process-wide lock (`AC-91`).
 - GPU fail-closed: no silent CUDA→CPU fallback; CPU fallback requires explicit opt-in, which Phase 2 does not grant (`AC-87`).
 - Apple Metal is documentation-only; no Metal image, no Docker/CI Metal claim (`AC-166`, `AC-167`).
-- `ASSUMPTION-17`, `ASSUMPTION-18`, `ASSUMPTION-19`, `AC-21` remain open; none are silently closed (`AC-157`–`AC-160`).
+- `ASSUMPTION-17`, `ASSUMPTION-18`, `ASSUMPTION-19`, `ASSUMPTION-21`, and `ASSUMPTION-23` remain open; none are silently closed (`AC-157`–`AC-160`).
 
 **Reuse before adding (explicit):**
 - `ErrorMapper` already maps `ResourceError` → `503`; placement failures reuse `ResourceError` (no new error type, no error_mapper change).
@@ -46,17 +46,18 @@ Implement the smallest additive Phase 2 surface that makes `AC-81`–`AC-167` ob
 | A7 | **Are `AC-134`–`AC-141` (Terraform) and `AC-142`–`AC-146` (supply chain) Python tests?** | No. Infrastructure / CI-platform gates, executed in platform tooling, not in `docker compose run --rm tests`. The design references them; their verification is outside the Python test container. |
 | A8 | **Must `cache.scope` reject non-`per_instance`?** The validation rules say "`cache.scope` is `per_instance`"; no AC explicitly tests a bad value. | Reject anything other than `per_instance` with the field name in the error (matches the documented validation rule; default `per_instance` keeps MVP configs valid). |
 
-**Open decisions deliberately NOT closed:** `ASSUMPTION-18` (per-instance cold loads across replicas; no sticky affinity or warm-up added), `ASSUMPTION-19` (synced weights treated as immutable; no content-hash fingerprints), `ASSUMPTION-21` (rate-limiting residual accepted; no rate limiting added). See section 10.
+**Open decisions deliberately NOT closed:** `ASSUMPTION-17` (host trust and local controls), `ASSUMPTION-18` (per-instance cold loads across replicas; no sticky affinity or warm-up added), `ASSUMPTION-19` (synced weights treated as immutable; no content-hash fingerprints), `ASSUMPTION-21` (rate-limiting residual accepted; no rate limiting added), and `ASSUMPTION-23` (Metal documentation-only; no macOS-native verification exception). See section 10.
 
 ---
 
 ## 3. Configuration schema changes (additive)
 
-Only new top-level sections and one new `cache` field are added. Every existing key is unchanged (`AC-85`). The YAML below is the **target schema**; it is not applied to `local_llm.yaml` until the P2-1 slice.
+Only new top-level sections and additive keys in existing sections are introduced; every existing key retains its MVP behavior (`AC-85`). The YAML below is the historical **target schema** from the design stage; it was applied in the P2-1 slice, and `local_llm.yaml` is the current value source.
 
 ```yaml
-# --- existing keys unchanged: server, paths, llama_defaults, generation_defaults,
-# --- max_n_ctx, cache (minus scope), download, resources, models ---
+# --- existing keys unchanged: server (plus max_request_body_bytes), paths,
+# --- llama_defaults, generation_defaults, max_n_ctx, cache (plus scope),
+# --- download, resources (plus cuda_vram_limit_gb), models ---
 
 deployment:
   primary_target: kubernetes        # kubernetes | compose
@@ -90,6 +91,7 @@ registry:
     prefix: gguf/
     region: us-east-1
     secret_ref: model-supply-credentials
+    endpoint: ""                      # applied in P2-1; empty uses provider default
   sync:
     enabled: false                  # initContainer sync before the app starts
     immutable_weights: true
@@ -397,13 +399,15 @@ repo root
 │       │                                  initContainer for object-storage sync when
 │       │                                  registry.sync.enabled — AC-117–AC-122, AC-96)
 │       │   ├── service.yaml             (ClusterIP; admin routes not exposed publicly)
-│       │   ├── ingress.yaml             (TLS 1.2+, HTTP->HTTPS redirect; gateway api_key
-│       │                                  policy gated by ingress.enabled; public paths are
-│       │                                  /health and /v1/models/{alias}/chat/completions only;
+│       │   ├── gateway.yaml             (committed name; TLS 1.2+, HTTP->HTTPS redirect;
+│       │                                  gateway.api_key policy gated by gateway.enabled;
+│       │                                  public paths are /health and
+│       │                                  /v1/models/{alias}/chat/completions only;
 │       │                                  /v1/models and /admin/models* excluded — AC-104–AC-116)
-│       │   ├── networkpolicy.yaml       (deny all direct pod access; allow ingress only — AC-114)
-│       │   └── secrets.yaml             (K8s Secret refs for HF_TOKEN, api key,
-│       │                                  object-store credentials — never values — AC-123–AC-130)
+│       │   ├── networkpolicy.yaml       (deny all direct pod access; allow gateway only — AC-114)
+│       │   └── claims.yaml              (models/cache PVCs; secret refs live in deployment.yaml —
+│       │                                  HF_TOKEN, API key, object-store credentials, never values —
+│       │                                  AC-123–AC-130)
 ├── terraform/
 │   └── aws/
 │       ├── versions.tf              (pinned provider/module versions — AC-139, AC-140)
@@ -431,12 +435,10 @@ All tests run inside Docker via `docker compose run --rm tests` (`AC-161`, `AC-1
 
 | Test file | Covers | Fakes used |
 |-----------|--------|------------|
-| `tests/test_config_loader_phase2.py` | `AC-81`–`AC-85` | fake YAML reader; invalid `active_backends`/`supply`/`fallback` name the field |
-| `tests/test_compute_backend_selection.py` | `AC-86` | fake `BackendProbe` (cuda available / not available) |
-| `tests/test_compute_device_placement.py` | `AC-87`–`AC-90` | fake `BackendProbe`; fake resource thresholds; assert `PlacementError` → 503 naming backend |
-| `tests/test_sync_object_storage.py` | `AC-94`–`AC-96` | fake HTTP client (returns bytes / raises); temp dir; assert atomic write + no partial bytes on failure; no lifecycle lock parameter |
-| `tests/test_model_supply.py` | `AC-94`–`AC-98` | fake downloader + fake sync; assert `hf` path unchanged and no lock held |
-| `tests/test_cache_instance_id.py` | `AC-92`, `AC-93` | injected clock + temp paths; two instance ids → disjoint dirs and no shared entries |
+| `tests/test_phase2_config.py` | `AC-81`–`AC-85` | fake YAML reader; invalid `active_backends`/`supply`/`fallback` name the field |
+| `tests/test_phase2_compute.py` | `AC-86`–`AC-90` | fake `BackendProbe`; fake resource thresholds; `PlacementError` → 503 naming backend |
+| `tests/test_phase2_cache_supply.py` | `AC-92`–`AC-98` | sync/supply fakes; disjoint cache directories; atomic sync writes with no partial bytes; unchanged `hf` path |
+| `tests/test_phase2_artifacts.py` | `AC-99`–`AC-103`, `AC-131`–`AC-141`, `AC-166`–`AC-167` | committed image/chart/Terraform artifact checks; Metal documentation-only checks |
 
 ### 7.2 Fakes contract
 
@@ -462,7 +464,7 @@ These are platform/CI gates referenced by the design, not Python unit tests.
 
 - `git check-ignore -v private.txt models/ .cache/responses/` passes.
 - No model weights or cache files staged/committed.
-- Full 142-test MVP suite passes alongside new Phase 2 tests.
+- The 142-test MVP suite, now a subset of the current 174-test suite, passes alongside the new Phase 2 tests.
 
 ---
 
@@ -481,7 +483,7 @@ Each slice waits for the previous slice's observable gates; none changes MVP beh
 | **P2-6** | Helm gateway TLS + API-key ingress; public paths only `/health` and per-alias chat; admin internal; direct pod denied. | `helm template` / `helm install --dry-run` render without errors; ingress off by default; public ingress exposes only `/health` and `/v1/models/{alias}/chat/completions`; NetworkPolicy denies direct pod; TLS 1.2+ and HTTP→HTTPS shapes | `AC-104`–`AC-116` |
 | **P2-7** | K8s Secret / workload-identity wiring; no secret values in app surface. | `HF_TOKEN`, api-key ref, object-store creds reference K8s Secrets only; no secret in `local_llm.yaml`, image layer, CLI argument, app logs, or shared manifest output; app reads env only | `AC-123`–`AC-130` |
 | **P2-8** | Ship Helm chart + AWS Terraform reference module. | Same digest referenced by Compose and Helm; `terraform plan` provisions EKS CPU/GPU node groups, S3 bucket, ingress, network policies; providers/modules pinned; repeated plan empty | `AC-104`, `AC-131`–`AC-141` |
-| **P2-9** | Supply-chain, observability, and full verification. | App logs contain no token/prompt/path/stack; 142 MVP tests + new Phase 2 tests pass in Docker; ignore checks pass; no weights/cache staged; Metal documented-only with no Docker/CI claim | `AC-142`–`AC-154`, `AC-161`–`AC-167` |
+| **P2-9** | Supply-chain, observability, and full verification. | App logs contain no token/prompt/path/stack; 142 MVP tests plus Phase 2 tests (174 total) pass in Docker; ignore checks pass; no weights/cache staged; Metal documented-only with no Docker/CI claim | `AC-142`–`AC-154`, `AC-161`–`AC-167` |
 
 ---
 
@@ -490,7 +492,7 @@ Each slice waits for the previous slice's observable gates; none changes MVP beh
 - **Deferred:** application-level auth and rate limiting, cache encryption/shorter TTL, shared/distributed cache, content-hash GGUF fingerprints, local Compose non-root, Metal implementation/verification, AMD ROCm, cloud-managed inference endpoints, concurrent generation, multi-model residency, async download queue, admin alias gating, gated/private HF repos, multi-architecture locks.
 - **Rejected for Phase 2:** baking weights into images, public unauthenticated cloud exposure, direct pod exposure, Metal cloud container image, silent GPU→CPU fallback, secret values in YAML/images/CLI/logs/manifests.
 - **Open assumptions (not closed):** `ASSUMPTION-17` (host trust / local auth/rate limiting/non-root/cache encryption), `ASSUMPTION-18` (per-instance cold loads across replicas; no sticky affinity), `ASSUMPTION-19` (immutable synced weights; `size:mtime` fingerprint), `ASSUMPTION-21` (rate-limiting residual; gateway-side limits preferred if added later).
-- **Open security findings carried forward:** `SEC-G-02` (cache dir mode), `SEC-G-03` (admin remove cache purge), `SEC-G-04` (server-side body/token cap) remain recommendations only; no code added here.
+- **Open security findings carried forward:** `SEC-G-02` (cache dir mode) remains open; `SEC-G-03` (admin remove cache purge) and `SEC-G-04` (server-side body/token cap) were implemented after this design record. See `docs/security-report.md` for current status.
 
 ---
 
@@ -498,14 +500,14 @@ Each slice waits for the previous slice's observable gates; none changes MVP beh
 
 | AC range | Where addressed | Verified by |
 |----------|----------------|-------------|
-| `AC-81`–`AC-85` | `config.py` new sections + validation; `build_app()` | `tests/test_config_loader_phase2.py` + full suite |
-| `AC-86`–`AC-90` | `compute/backend_selection.py`, `compute/device_placement.py`; chat load-path placement call | `tests/test_compute_*.py` (fake probes) |
-| `AC-91`–`AC-93` | `ResponseCache(instance_id=...)`; runtime unchanged (one instance) | `tests/test_cache_instance_id.py` + residency tests |
-| `AC-94`–`AC-98` | `sync/object_storage.py`, `model_supply.py`, `build_app()` supply gating | `tests/test_sync_object_storage.py`, `tests/test_model_supply.py` |
-| `AC-99`–`AC-103` | `Dockerfile.cuda`, `environment-cuda-64.lock`; image-layer hygiene | Docker builds inside Docker; no weights/token/cache in image |
-| `AC-104`–`AC-116` | `helm/local-llm/templates/*` (ingress, networkpolicy, service, deployment) | `helm template` / `helm install --dry-run` |
-| `AC-117`–`AC-122` | Helm pod spec securityContext + mounts | `helm template` render inspection |
-| `AC-123`–`AC-130` | Helm `secrets.yaml` references; app reads env only | Manifest review; app log capture tests (`AC-147`–`AC-150`) |
+| `AC-81`–`AC-85` | `config.py` new sections + validation; `build_app()` | `tests/test_phase2_config.py` + full suite |
+| `AC-86`–`AC-90` | `compute/backend_selection.py`, `compute/device_placement.py`; chat load-path placement call | `tests/test_phase2_compute.py` (fake probes) |
+| `AC-91`–`AC-93` | `ResponseCache(instance_id=...)`; runtime unchanged (one instance) | `tests/test_phase2_cache_supply.py` + residency tests |
+| `AC-94`–`AC-98` | `sync/object_storage.py`, `model_supply.py`, `build_app()` supply gating | `tests/test_phase2_cache_supply.py` |
+| `AC-99`–`AC-103` | `Dockerfile.cuda`, `environment-cuda-64.lock`; image-layer hygiene | `tests/test_phase2_artifacts.py`; historical Docker image build evidence |
+| `AC-104`–`AC-116` | `helm/local-llm/templates/*` (`gateway.yaml`, networkpolicy, service, deployment) | `tests/test_phase2_artifacts.py`; historical containerized `helm template` / dry-run evidence |
+| `AC-117`–`AC-122` | Helm pod spec securityContext + mounts | `tests/test_phase2_artifacts.py`; historical render inspection |
+| `AC-123`–`AC-130` | Helm secret references in `deployment.yaml`; app reads env only | `tests/test_phase2_artifacts.py`; app log capture tests (`AC-147`–`AC-150`) |
 | `AC-131`–`AC-134` | Helm chart rendering; config values from `local_llm.yaml` | `helm template` / dry-run |
 | `AC-135`–`AC-141` | `terraform/aws/*` | `terraform plan` in platform CI (not Python container) |
 | `AC-142`–`AC-146` | CI supply-chain pipeline (digest, signature, SBOM, vuln scan) | Platform CI; referenced, not Python tests |
@@ -523,5 +525,5 @@ Each slice waits for the previous slice's observable gates; none changes MVP beh
 2. Every new module must have independent tests with injected fakes inside Docker (`docker compose run --rm tests`).
 3. `build_app()` must remain the single composition root; no module may construct its own concrete `HfCliDownloader`, `LlamaRuntimeAdapter`, or `ResponseCache`.
 4. Keep the `hf` download path byte-for-byte unchanged when `registry.supply == "hf"` (`AC-97`, `AC-98`).
-5. Do not close `ASSUMPTION-17`, `ASSUMPTION-18`, `ASSUMPTION-19`, or `ASSUMPTION-21` in code or docs.
+5. Do not close `ASSUMPTION-17`, `ASSUMPTION-18`, `ASSUMPTION-19`, `ASSUMPTION-21`, or `ASSUMPTION-23` in code or docs.
 6. Any slice that would cross a boundary without an explicit contract (e.g., adding auth, encryption, shared cache, or Metal) must stop and be re-scoped by the tech lead.

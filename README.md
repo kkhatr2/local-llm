@@ -13,7 +13,7 @@ All development, testing, deployment, and operation must happen inside Docker co
 - `docker-compose.yml` — test, dev shell, and API services.
 - `opencode.jsonc` — OpenCode providers for the local models.
 - `private.txt` — optional, untracked `HF_TOKEN=<token>` file injected into every Compose service for faster public-model downloads; public downloads work without it.
-- `local_llm/cache.py` — implemented response cache.
+- `local_llm/cache.py` — implemented response cache with per-instance isolation.
 - `local_llm/config.py` — implemented configuration loader and immutable settings.
 - `local_llm/registry.py` — implemented in-memory model registry.
 - `local_llm/downloader.py` — implemented Hugging Face CLI downloader.
@@ -24,12 +24,21 @@ All development, testing, deployment, and operation must happen inside Docker co
 - `local_llm/composition.py` — injectable FastAPI app builder and stable error handlers.
 - `local_llm/api.py` — production ASGI entry point that exposes `app = build_app()` for `uvicorn local_llm.api:app`.
 - `local_llm/error_mapper.py` — implemented sanitized HTTP error envelopes.
-- `tests/` — containerized test suite.
+- `local_llm/locking.py` and `local_llm/streaming.py` — lifecycle/per-alias locking and SSE assembly.
+- `local_llm/compute/` and `local_llm/sync/` — backend selection/placement and object-storage sync.
+- `local_llm/model_supply.py` and `local_llm/paths.py` — model-supply dispatch and path safety.
+- `Dockerfile.cuda` and `environment-cuda-64.lock` — digest-pinned CUDA build artifacts.
+- `deploy/` — digest pins and supply-chain gate definitions.
+- `helm/local-llm/` and `terraform/aws/` — Phase 2 Kubernetes chart and AWS reference module.
+- `scripts/verify-phase2.sh` — Docker-only Phase 2 verification entry point.
+- `tests/` — containerized test suite, including the four `test_phase2_*.py` modules.
 - `AGENTS.md` — repository operating rules.
 - `docs/requirements.md` — approved requirements and acceptance criteria.
 - `docs/architecture.md` — component, sequence, state, and deployment views.
 - [docs/api.md](docs/api.md) — operator runbook: Docker workflow and HTTP endpoint reference.
+- [docs/deployment.md](docs/deployment.md) — Phase 2 artifact inventory, platform commands, and verification gates.
 - [docs/security-report.md](docs/security-report.md) — living security posture: implemented controls, gaps, severity, effort, and review triggers.
+- [docs/status.md](docs/status.md) — current-state record and verification log for the Phase 2 engineering review: review scope, Docker gate result, AC-81–AC-167 status summary, platform gates, open assumptions, residual risks, changed files.
 
 ## Commands
 
@@ -39,7 +48,7 @@ Run tests in the container:
 docker compose run --rm tests
 ```
 
-The full suite contains 142 cache, config, registry, downloader, resource-preflight, runtime, streaming-assembly, error-mapping, chat-route, admin-route, composition, dependency-lock, OpenCode-config, and container-environment tests and has been verified with this command both with and without `private.txt`. It includes incremental-streaming, stream-error/cancellation, cache-assembly, lock-release, optional-token, reproducible-build, and Compose-boundary coverage, plus a test that captures the model output for `what is your name, respond using minimal tokens?`.
+The current full suite contains 174 cache, config, registry, downloader, resource-preflight, runtime, streaming-assembly, error-mapping, chat-route, admin-route, composition, alias-download-lock, dependency-lock, OpenCode-config, container-environment, and Phase 2 config/compute/cache/supply/artifact tests. It includes incremental-streaming, stream-error/cancellation, cache-assembly, lock-release, optional-token, reproducible-build, Compose-boundary, and Phase 2 coverage, plus a test that captures the model output for `what is your name, respond using minimal tokens?`. Historical 142-test runs with and without `private.txt` verified the optional-token and reproducible-build boundaries; those counts are superseded by the current 174-test suite.
 
 `docker-compose.yml` optionally injects `HF_TOKEN` from the untracked `private.txt` into the `api`, `tests`, and `dev` services. The `env_file` entries use `required: false`, so Compose starts without the file and public GGUF downloads proceed unauthenticated. When present, `hf` and `huggingface_hub` read the variable automatically, so no token is passed on the command line or written to application code.
 
@@ -154,9 +163,9 @@ Security boundaries for this plan:
 - `127.0.0.1:8000` is the only host publish. Every local host process is trusted; do not publish the API on `0.0.0.0` or a LAN address.
 - Admin `POST /admin/models` is a synchronous public-model download. Prefer startup-configured aliases, keep the configured timeout, and rely on disk/RAM preflight; async jobs and approved-alias gating are deferred.
 - Startup downloads are bounded by `download.max_parallel_downloads` (default `4`; valid `> 0` and `<= 16`) and run only after fail-closed preflight checks. On-demand GGUF restoration runs under a per-alias download lock, never under the process-wide lifecycle lock.
-- `DELETE /admin/models/{alias}` unregisters only. Call the unload endpoint first if an in-memory instance must be released.
+- `DELETE /admin/models/{alias}` unregisters the alias and purges its cache entries; it does not unload a resident instance, delete the GGUF, or rewrite `local_llm.yaml`. Call the unload endpoint first if an in-memory instance must be released.
 - Use `docker compose --profile serve config --no-interpolate` when sharing configuration; plain `docker compose config` resolves and prints `HF_TOKEN` when it is configured.
-- Auth/rate limiting, non-root container, cache encryption, content-hash fingerprints, and concurrent generation are deferred product decisions under `ASSUMPTION-17`.
+- Local Compose auth/rate limiting, local non-root, cache encryption, content-hash fingerprints, and concurrent generation are deferred product decisions under `ASSUMPTION-17`; Phase 2 adds gateway API-key auth and non-root/read-only cloud pods with live verification still gated.
 
 See `docs/requirements.md` for `AC-49` through `AC-76`, `docs/architecture.md` for the component/security boundary mapping, and `docs/security-report.md` for the living mitigation report. That report remains a draft while `ASSUMPTION-17` is open.
 
@@ -196,9 +205,9 @@ Phase 2 is **implemented with platform verification gates**. Scope and gates are
 ## Verification evidence
 
 - The final `docker compose run --rm tests` run passed all 174 cache, config, registry, downloader, resource-preflight, runtime, streaming-assembly, error-mapping, chat-route, admin-route, composition, alias-download-lock, dependency-lock, OpenCode-config, container-environment, and Phase 2 config/compute/cache/supply/artifact tests inside the Miniconda container (`Ran 174 tests ... OK`). The dependency-lock cases were also verified after a clean no-cache amd64 rebuild, together with a byte-for-byte lock regeneration check. Idle retention (`DECISION-21`, `AC-57`–`AC-60`), download hardening (`DECISION-22`, `AC-62`–`AC-66`), streaming (`DECISION-23`, `AC-67`–`AC-72`), optional `HF_TOKEN` (`DECISION-24`, `AC-73`–`AC-76`), and the reproducible linux-64 lock (`DECISION-25`, `AC-77`–`AC-80`) are verified.
-- Phase 2 platform checks passed in Docker: `helm lint`, `helm template`, and client-only `helm install --dry-run=client --disable-openapi-validation` rendered 11 resources; `terraform init -backend=false`, `terraform validate`, and `terraform fmt -check -recursive` succeeded with pinned providers. Live Gateway/TLS enforcement, `terraform plan`, repeated-plan idempotency, and supply-chain tool execution remain platform gates documented in `docs/deployment.md`.
+- Historical Phase 2 CLI checks passed in containerized tooling: `helm lint`, `helm template`, and client-only `helm install --dry-run=client --disable-openapi-validation` rendered 11 resources; `terraform init -backend=false`, `terraform validate`, and `terraform fmt -check -recursive` succeeded with pinned providers. Live Gateway/TLS enforcement, `terraform plan`, repeated-plan idempotency, and supply-chain tool execution remain platform gates documented in `docs/deployment.md`.
 - `docker compose --profile serve config --no-interpolate` was verified: the API command is `uvicorn local_llm.api:app --host 0.0.0.0 --port 8000`, the host publish is loopback-only (`127.0.0.1:8000`), `env_file` is present but optional (`required: false`) for `api`, `tests`, and `dev`, and the config mount is read-only. Use `--no-interpolate` when sharing config output because plain `docker compose config` resolves and prints `HF_TOKEN` when configured. `git check-ignore -v private.txt models/ .cache/responses/` confirms all three paths are ignored.
 - OpenCode end-to-end smoke (`AC-61`): **passed** with a fresh standalone session (`ses_local-llm-idle-e2e-20261127-1600`) using `local-qwen-coder-05b/chat`. `hi` returned `Hello! How can I assist you today?`; follow-up `what is your name?` returned `I am Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF.`; follow-up `repeat your answer in one short sentence.` returned `I am Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF.` All three calls were served by the Docker API over loopback.
 - Real-model streaming smoke (`AC-72`): **passed against the Docker API over host loopback** with `qwen25-coder-05b`. A cache-miss request for a short Python divide function returned 27 SSE frames with 24 separate content deltas and `[DONE]`; the equivalent non-streaming request returned the assembled completion with the same ID/created timestamp, and a repeated streaming request replayed one cached content delta plus `[DONE]`. A forced `curl` disconnect during a separate fresh stream was followed by admin unload returning `{"unloaded":false}` with exit `0`, confirming disconnect cleanup. OpenCode V2/96-token contract tests remain green.
-- Optional-token smoke (`AC-73`–`AC-76`): **passed** with `private.txt` temporarily absent. Compose config and the then-current 136 tests succeeded, the dev and API containers reported no `HF_TOKEN`, the public Qwen GGUF downloaded without a token, `/health` became ready, and the name prompt returned `I am Qwen.` The file was restored and the API recreated afterward. After `DECISION-25`, Compose config and the current 142-test suite were re-run with and without `private.txt`; both passed.
+- Optional-token smoke (`AC-73`–`AC-76`): **passed** with `private.txt` temporarily absent. Compose config and the then-current 136 tests succeeded, the dev and API containers reported no `HF_TOKEN`, the public Qwen GGUF downloaded without a token, `/health` became ready, and the name prompt returned `I am Qwen.` The file was restored and the API recreated afterward. After `DECISION-25`, Compose config and the then-current 142-test suite were re-run with and without `private.txt`; both passed. That count is historical; the current suite has 174 tests.
 - Real-model smoke test: **passed inside Docker with token-authenticated downloads**. The API container reported `HF_TOKEN configured: True`, and `hf` downloaded `Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF` without the unauthenticated-request warning. From the host loopback, `GET /health` and `GET /v1/models` returned `200`; `POST /v1/models/qwen25-coder-05b/chat/completions` with `what is your name, respond using minimal tokens?` returned `200` with content `I am Qwen.` (usage 39/5/44). A repeat replayed the cached response, admin unload returned `200`, and admin delete returned `204`. Downloaded weights and cache entries were removed afterward. Contract tests still use a fake Hugging Face CLI and fake Llama runtime. Streaming cache hits replay SSE frames reconstructed from stored complete responses; streaming cache misses use native incremental llama.cpp generation.

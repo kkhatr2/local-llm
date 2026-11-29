@@ -6,10 +6,12 @@ Authoritative scope: `docs/requirements.md`. Runtime settings: `local_llm.yaml`.
 
 ## Component count
 
-There are **16 modeled components**:
+The MVP component model contains **16 modeled components**:
 
 - **12 application components** that live in the Python service.
 - **4 boundary components** that are external systems or container/client configuration.
+
+Phase 2 added implementation modules that are inventoried in the Phase 2 component table below. Those modules retain their own IDs so MVP acceptance criteria and component references do not change. Both tables are the status source of truth for their respective scopes.
 
 | ID | Component | Kind | Status | Responsibility |
 | --- | --- | --- | --- | --- |
@@ -29,6 +31,17 @@ There are **16 modeled components**:
 | C14 | LlamaCppLibrary | Boundary | External dependency | Provides `Llama(...)`, `create_chat_completion`, and streaming generation on CPU. |
 | C15 | AliasDownloadLocks | Application | Implemented | Provides per-alias download locks so slow download I/O stays outside the lifecycle lock without duplicate same-alias downloads. |
 | C16 | ChatStreamAssembler | Application | Implemented | Frames live OpenAI-compatible chunks as SSE and assembles one completed response for caching after successful stream exhaustion. |
+
+### Phase 2 implementation components
+
+| ID | Component | Kind | Status | Responsibility |
+| --- | --- | --- | --- | --- |
+| P2-1 | BackendSelector | Application | Implemented | Resolves the configured CPU/CUDA backend without silent fallback. |
+| P2-2 | DevicePlacement | Application | Implemented | Fails closed on unavailable CUDA or insufficient configured VRAM before load. |
+| P2-3 | ModelSupply | Application | Implemented | Dispatches GGUF supply from `hf`, object storage, or a pre-populated volume. |
+| P2-4 | ObjectStorageSync | Edge module | Implemented as CLI | Fetches immutable GGUF bytes into `models/<alias>/` before pod startup; never runs in the chat request path. |
+| P2-5 | PathSafety | Application | Implemented | Validates alias/repository/filename paths for downloads and supplied models. |
+| P2-6 | Helm/AWS artifacts | Boundary | Implemented as files | Declares cloud deployment, gateway, secret, supply, and topology contracts; live cluster/AWS execution remains a platform gate. |
 
 ## UML component view
 
@@ -388,27 +401,27 @@ The baseline for this plan was pushed to `origin/main` as `3d7e43a` before any p
 
 - Verified: `docker compose config` and `docker compose --profile serve config --no-interpolate` parse successfully with the provided Docker Compose binary. The no-interpolate form confirms the API command `uvicorn local_llm.api:app --host 0.0.0.0 --port 8000`, loopback-only host publishing (`host_ip: 127.0.0.1`, `published: "8000"`, `target: 8000`), optional `env_file` wiring (`required: false`) for `api`/`tests`/`dev`, a read-only config mount, and local model/cache mounts without printing `HF_TOKEN`.
 - Verified: the production ASGI entry point `local_llm.api:app` is exposed as `app = build_app()` in `local_llm/api.py`; `local_llm/composition.py` uses FastAPI lifespan startup wiring and no deprecated `on_event` hook.
-- Verified: the Miniconda test image builds and the current `docker compose run --rm tests` passes all 142 response-cache, config-loader, model-registry, Hugging Face CLI downloader, resource-preflight, runtime, streaming-assembly, error-mapping, chat-route, admin-route, composition, dependency-lock, OpenCode-config, and container-environment tests, including idle retention, native streaming, optional-token boundaries, reproducible-build checks, and capture of the model output for `what is your name, respond using minimal tokens?`.
+- Verified: the Miniconda test image builds and the current `docker compose run --rm tests` passes all 174 response-cache, config-loader, model-registry, Hugging Face CLI downloader, resource-preflight, runtime, streaming-assembly, error-mapping, chat-route, admin-route, composition, alias-download-lock, dependency-lock, OpenCode-config, container-environment, and Phase 2 config/compute/cache/supply/artifact tests, including idle retention, native streaming, optional-token boundaries, reproducible-build checks, and capture of the model output for `what is your name, respond using minimal tokens?`.
 - Verified: `docker compose --profile serve up -d api` started the API container with placeholder GGUF files; `/health` returned `{"status":"ok"}` from inside the container and logs showed per-model download-skip status.
 - Verified: `git check-ignore -v private.txt models/ .cache/responses/` reports `.gitignore:5:private.txt`, `.gitignore:2:models/`, and `.gitignore:3:.cache/`; `.dockerignore` also excludes `private.txt` from the image build context.
 - Superseded: earlier host-conda cache test results and the Docker daemon HTTP 500 failure are no longer the latest evidence.
 - Verified: a token-authenticated real-model smoke test passed inside Docker with `Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF` (alias `qwen25-coder-05b`). The API container reported `HF_TOKEN configured: True` and `hf download` restored the GGUF without the unauthenticated warning. From host loopback, `/health`, `/v1/models`, and the chat endpoint returned `200`; the prompt `what is your name, respond using minimal tokens?` produced `I am Qwen.`. A repeat replayed the cached response, admin unload returned `200`, admin delete returned `204`, and weights/cache entries were removed afterward.
 - Verified for this change: `DECISION-21` idle retention (`server.idle_unload_seconds` default 180 s, validated `> 0` and `<= 86400` s / 24 h) and its observable criteria `AC-57`–`AC-61` — timer reset on a prompt or cache hit, immediate unload on alias switch / explicit admin unload / runtime or cache-put error, preflight skipped when reusing the loaded alias, and a single resident instance. The idle timer shares the process-wide lock (`server.lock_timeout_seconds: 600`); the OpenCode 96-token cap is unchanged. The final Docker run passed 110 tests, and the three-prompt OpenCode end-to-end smoke confirmed inputs and outputs from the local provider.
 - Contract tests use a fake Hugging Face CLI and a fake Llama runtime. Cache-hit SSE replay reconstructs frames from stored complete responses; cache-miss streaming uses native incremental llama.cpp chunks under `DECISION-23`.
-- Verified for this change: `DECISION-24` optional `HF_TOKEN` (`AC-73`–`AC-76`). Compose config and the then-current 136 Docker tests passed with `private.txt` present and absent; the current 142-test `DECISION-25` suite was re-run in both token states and passed. A no-token real-model smoke downloaded the public Qwen GGUF with `HF_TOKEN` absent in dev and API containers, reached `/health`, and returned `I am Qwen.` Loopback publish, `public_only`, fail-closed preflight, token hygiene, and the OpenCode 96-token cap are unchanged.
-- Verified for this change: `DECISION-25` reproducible dependencies (`AC-77`–`AC-80`). `docker buildx imagetools inspect` identified the digest-pinned base as `linux/amd64`; a clean no-cache amd64 image build installed only from the committed linux-64 SHA-256 lock; the regenerated lock matched byte-for-byte; all 142 Docker tests pass; Compose config remains loopback-only with optional token injection. No application module, route contract, runtime behavior, or `ASSUMPTION-17` decision changed.
-- Implemented: `DECISION-26` Phase 2 (`AC-81`–`AC-167`) adds Kubernetes, gateway API-key ingress, CUDA/CPU backend selection, object-storage sync, K8s Secrets, non-root/read-only cloud pods, Helm, and an AWS Terraform reference module. Docker-verifiable phases pass in the expanded 174-test suite; Helm lint/template/client dry-run and Terraform init/validate/format also run inside Docker; live cluster/Gateway/TLS and AWS plan execution remain platform gates documented in `docs/deployment.md`.
+- Verified for this change: `DECISION-24` optional `HF_TOKEN` (`AC-73`–`AC-76`). Compose config and the then-current 136 Docker tests passed with `private.txt` present and absent; the then-current 142-test `DECISION-25` suite was re-run in both token states and passed. A no-token real-model smoke downloaded the public Qwen GGUF with `HF_TOKEN` absent in dev and API containers, reached `/health`, and returned `I am Qwen.` Loopback publish, `public_only`, fail-closed preflight, token hygiene, and the OpenCode 96-token cap are unchanged.
+- Verified for this change: `DECISION-25` reproducible dependencies (`AC-77`–`AC-80`). `docker buildx imagetools inspect` identified the digest-pinned base as `linux/amd64`; a clean no-cache amd64 image build installed only from the committed linux-64 SHA-256 lock; the regenerated lock matched byte-for-byte; all 142 tests passed at that decision (now a subset of the current 174-test suite); Compose config remains loopback-only with optional token injection. No application module, route contract, runtime behavior, or `ASSUMPTION-17` decision changed.
+- Implemented: `DECISION-26` Phase 2 (`AC-81`–`AC-167`) adds Kubernetes, gateway API-key ingress, CUDA/CPU backend selection, object-storage sync, K8s Secrets, non-root/read-only cloud pods, Helm, and an AWS Terraform reference module. Docker-verifiable phases pass in the expanded 174-test suite; historical Helm lint/template/client dry-run and Terraform init/validate/format checks were run in containerized tooling; live cluster/Gateway/TLS, AWS plan, and supply-chain tool execution remain platform gates documented in `docs/deployment.md`.
 - No application components are pending for MVP. C13 and C14 are external boundaries; `ASSUMPTION-16` is implemented by `DECISION-25` as a linux-64-only explicit dependency lock, with multi-architecture locks deferred and non-MVP.
 
 ## Closed implementation assumptions
 
-The tech lead closed `ASSUMPTION-1` through `ASSUMPTION-16`. Closing a decision does not change component status; the "Component count" table remains the only status source of truth.
+The tech lead closed `ASSUMPTION-1` through `ASSUMPTION-16`. Closing a decision does not change component status; the MVP and Phase 2 component tables above are the status source of truth for their respective scopes.
 
 | ID | Closed decision | Component(s) |
 | --- | --- | --- |
 | `ASSUMPTION-1` | Config is repo-root `local_llm.yaml`; `LOCAL_LLM_CONFIG` overrides, explicit path wins. Alias `^[a-z0-9_-]+$`; `repo_id` is `owner/name`; `filename` is a `.gguf` basename; duplicate aliases rejected. | C2 |
 | `ASSUMPTION-2` | Container binds `0.0.0.0:8000`; Compose publishes only host `127.0.0.1:8000`. | C11 |
-| `ASSUMPTION-3` | `POST /admin/models`, `POST /admin/models/{alias}/unload`, `DELETE /admin/models/{alias}`. `DELETE` unregisters only: `204` success, `404` unknown; `unload` is a no-op when not loaded. | C8 |
+| `ASSUMPTION-3` | `POST /admin/models`, `POST /admin/models/{alias}/unload`, `DELETE /admin/models/{alias}`. `DELETE` unregisters the alias and purges its cache entries: `204` success, `404` unknown; it does not unload a resident instance, and `unload` is a no-op when not loaded. | C8 |
 | `ASSUMPTION-4` | Disk free `>= min_free_disk_gb + reserve_disk_gb`. RAM estimate is GGUF file size; available RAM from `/proc/meminfo` `MemAvailable` with `os.sysconf` fallback; read failure fails closed. | C5 |
 | `ASSUMPTION-5` | No auth in MVP; loopback-only host publish is the control. | C11 boundary; C7/C8 |
 | `ASSUMPTION-6` | `{command} download {repo_id} {filename} --revision {revision} --local-dir models/<alias>`, with `command: hf` by default. Public check before download; runner and repo-info injected; skip non-empty existing file. | C4 |

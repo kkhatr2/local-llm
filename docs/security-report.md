@@ -2,13 +2,13 @@
 
 Status: **living draft — not approved as final**. `ASSUMPTION-17` remains open by product decision on 2026-11-27: the loopback-only trust boundary is treated as sufficient for a trusted single-user host, but the report must not silently close auth/rate limiting, non-root container, or cache encryption. `DECISION-26` Phase 2 implements gateway API-key auth at the ingress boundary and non-root/read-only cloud pods; rate limiting and cache encryption remain open, and local Compose behavior is unchanged.
 
-Last reviewed: **2026-11-27**
+Last reviewed for current-status accuracy: **2026-11-28**; original assessment: **2026-11-27**
 
 Maintainer: **Product Lead**
 
 Contributing leads: **Tech Lead, Security Engineer, Delivery Manager**
 
-Review inputs incorporated: independent security assessment, engineering review, tech-lead review, and delivery review for the idle-retention change.
+Review inputs incorporated: independent security assessment, engineering review, tech-lead review, and delivery review for the idle-retention change, plus the 2026-11-28 current-status documentation review.
 
 Authoritative scope: `docs/requirements.md` and `docs/architecture.md`. Runtime settings: `local_llm.yaml`. Operating rules: `AGENTS.md`.
 
@@ -39,11 +39,11 @@ A living report that lets an operator or reviewer answer four questions quickly:
 
 ### Smallest coherent MVP for this change
 
-Create this report and link it from `README.md`. Do **not** change runtime behavior. Contract-preserving small fixes listed below are recommendations for a future approved change, not work performed by this documentation task.
+Create this report and link it from `README.md`. Do **not** change runtime behavior. Contract-preserving small fixes listed below were recommendations for a future approved change when this report was first added; later approved decisions (`DECISION-21`–`DECISION-26`) changed runtime and deployment behavior separately. This sentence is scoped to the original documentation task and is superseded by the current status columns.
 
 ### Deferred from this report
 
-Actual implementation of any mitigation, replacement of the loopback trust model, embeddings/tool-calling APIs, GPU inference, model-management UI, and multi-architecture dependency locks beyond the committed linux-64 lock.
+Actual implementation of any mitigation from the original report task, replacement of the loopback trust model for local Compose, embeddings/tool-calling APIs, GPU inference in MVP (Phase 2 adds CUDA artifacts without live GPU verification), model-management UI, and multi-architecture dependency locks beyond the committed linux-64 lock.
 
 ### Rejected by existing decisions
 
@@ -103,8 +103,8 @@ Actual implementation of any mitigation, replacement of the loopback trust model
 | `SEC-I-18` | Application logging does not emit `HF_TOKEN`, prompts, paths, or stack traces; normal download logs contain only alias/repository/filename metadata. | Static review of `local_llm/`, `local_llm/composition.py` logging setup, container-environment tests, and prior real-model smoke. Residual `hf` subprocess output is tracked in `SEC-G-17`. | Implemented, verified for application code |
 | `SEC-I-19` | Settings are validated and frozen after load; the configured download CLI defaults to `hf`. | `local_llm/config.py`, `local_llm.yaml`, config tests. | Implemented, verified |
 | `SEC-I-20` | Download I/O is outside the process-wide lifecycle lock; C15 serializes same-alias downloads and C1 bounds parallel startup downloads after preflight. | `local_llm/chat_routes.py`, `local_llm/locking.py`, `local_llm/composition.py`, `local_llm/config.py`; `DECISION-22`, `AC-62`–`AC-66`. | Implemented, verified |
-| `SEC-I-21` | Live streaming holds the lifecycle lock through generation, caches only complete responses, closes native chunks before unload on failure/cancellation, releases the lock in `finally`, and uses C10 sanitized bodies for post-header SSE error events. | `local_llm/chat_routes.py`, `local_llm/runtime.py`, `local_llm/streaming.py`, `local_llm/error_mapper.py`; `DECISION-23`, `AC-67`–`AC-72`; 136-test `DECISION-23` gate plus real-model streaming smoke, superseded by the current 142-test `DECISION-25` gate. | Implemented, verified |
-| `SEC-I-22` | `HF_TOKEN` injection is optional and does not change token hygiene; `public_only` and fail-closed preflight remain enforced for unauthenticated public downloads. | `docker-compose.yml`, `tests/test_environment.py`, `local_llm/config.py`, `local_llm/downloader.py`; `DECISION-24`, `AC-73`–`AC-76`; 136-test `DECISION-24` gate with and without `private.txt` plus a no-token real-model smoke, superseded by the current 142-test gate re-run in both token states; container tests explicitly accept an absent token and pin that `HF_TOKEN` is injected only through the optional `env_file`. | Implemented, verified |
+| `SEC-I-21` | Live streaming holds the lifecycle lock through generation, caches only complete responses, closes native chunks before unload on failure/cancellation, releases the lock in `finally`, and uses C10 sanitized bodies for post-header SSE error events. | `local_llm/chat_routes.py`, `local_llm/runtime.py`, `local_llm/streaming.py`, `local_llm/error_mapper.py`; `DECISION-23`, `AC-67`–`AC-72`; 136-test `DECISION-23` gate plus real-model streaming smoke, superseded by the then-current 142-test `DECISION-25` gate and then by the current 174-test suite. | Implemented, verified |
+| `SEC-I-22` | `HF_TOKEN` injection is optional and does not change token hygiene; `public_only` and fail-closed preflight remain enforced for unauthenticated public downloads. | `docker-compose.yml`, `tests/test_environment.py`, `local_llm/config.py`, `local_llm/downloader.py`; `DECISION-24`, `AC-73`–`AC-76`; 136-test `DECISION-24` gate with and without `private.txt` plus a no-token real-model smoke, superseded by the then-current 142-test gate re-run in both token states and the current 174-test suite; container tests explicitly accept an absent token and pin that `HF_TOKEN` is injected only through the optional `env_file`. | Implemented, verified |
 
 ## 5. Open and needed mitigations
 
@@ -143,7 +143,7 @@ The report distinguishes accepted controls, open recommendations, and deferred s
 
 | Source | Recorded conclusion | Current status in this report |
 | --- | --- | --- |
-| Independent Security Engineer assessment, 2026-11-27 | Verified 15 implemented controls, including loopback publish, token hygiene, input validation, fail-closed preflight, public-repo-only download, sanitized errors, bounded idle retention, atomic cache writes, and no application token/prompt logging. Open gaps G-1–G-9 and prior findings F-01–F-06 were rechecked. | Implemented controls → `SEC-I-01`–`SEC-I-21`; gaps → `SEC-G-01`–`SEC-G-18`. `SEC-G-01` was later mitigated by `DECISION-22`; fresh Docker verification and `ASSUMPTION-17` remain gates to final sign-off. |
+| Independent Security Engineer assessment, 2026-11-27 | Verified 15 implemented controls in the original 2026-11-27 assessment, including loopback publish, token hygiene, input validation, fail-closed preflight, public-repo-only download, sanitized errors, bounded idle retention, atomic cache writes, and no application token/prompt logging. Open gaps G-1–G-9 and prior findings F-01–F-06 were rechecked. | Historical assessment count of 15 maps into the current implemented-control register `SEC-I-01`–`SEC-I-21`; gaps → `SEC-G-01`–`SEC-G-18`. `SEC-G-01` was later mitigated by `DECISION-22`; fresh Docker verification and `ASSUMPTION-17` remain gates to final sign-off. |
 | Security team memory F-01 | Process lock held during synchronous download; idle worker blocking acquire was High and open. | `SEC-G-01` mitigated by `DECISION-22`: C15 serializes same-alias downloads without holding the lifecycle lock; startup downloads are bounded and parallel. |
 | Security team memory F-02 | Longer model residency is now bounded by `idle_unload_seconds <= 86400`. | `SEC-I-08` and `SEC-G-06` (accepted residual). |
 | Security team memory F-03 | Registry/idle callback race was fixed by capturing the callback under the idle-state lock and rechecking before/after lifecycle-lock acquisition. | `SEC-I-09` (fixed). |
@@ -151,6 +151,7 @@ The report distinguishes accepted controls, open recommendations, and deferred s
 | Security team memory F-05 | Upper bound for load preflight and idle retention is implemented; download TOCTOU remains. | `SEC-I-03`, `SEC-I-08`, `SEC-G-16`. |
 | Security team memory F-06 | No token or prompt logging was found in application code, CLI arguments, or normal download logs. | `SEC-I-18`; subprocess-output residual in `SEC-G-17`. |
 | Independent Engineering review | No blocking defects; lock ordering consistent; stale timers safe; registry consistency maintained; low-severity admin `remove` note. | No blockers; admin `remove` note → `SEC-G-03`. |
+| Independent Engineering review (Phase 2), 2026-11-28 | No confirmed blocking defects; AC-81–AC-167 each mapped to committed-artifact evidence, a Docker execution, or an unverified platform gate; one non-blocking observation noted (admin add outside lifecycle lock); Docker gates executed and passed (174 tests; loopback Compose config with no token output; clean diff-check; check-ignore verified) | docs/status.md; open assumptions (ASSUMPTION-17, -18, -19, -21, -23, -24) remain open |
 | Tech Lead final review | Ready to commit; blocking lock acquire required; callback under lock confirmed; admin `remove` acknowledged and deferred. `SEC-G-01` was later approved as `DECISION-22`. | `SEC-G-07` documented; `SEC-G-01` mitigated; `SEC-G-03` kept as a recommendation. |
 | Delivery Manager review | Items 1–3 and 5–7 verified by `AC-49`–`AC-56`; item 4 by `AC-57`–`AC-61`; `ASSUMPTION-17` must stay open. | Reflected in approval status and maintenance triggers. |
 
@@ -179,10 +180,10 @@ Each criterion is one observable behavior. `SEC-*` criteria define what must be 
 | `SEC-17` | An already-present GGUF is skipped rather than re-downloaded. | C4 HfCliDownloader | Implemented |
 | `SEC-18` | Application logs contain no token, prompt, path, or stack trace; normal download logs contain only alias/repository/filename metadata. | C10 error mapping + C4 downloader | Implemented; `SEC-G-17` residual |
 | `SEC-19` | A download preflight TOCTOU review is repeated if downloads become concurrent or move outside the lifecycle lock. | C5 ResourcePreflight + C4 downloader | Deferred accepted residual |
-| `SEC-20` | A missing or invalid API key is rejected by the gateway with `401` before the app receives the request, and no key value appears in app logs. | Gateway ingress + C7 ChatRoutes | Planned (`DECISION-26`, `AC-107`–`AC-109`, `AC-129`) |
-| `SEC-21` | `/health` and per-alias chat are the only public paths; `/admin/models*` is unreachable publicly and direct pod access is denied by NetworkPolicy. | Gateway ingress + C8 AdminRoutes | Planned (`DECISION-26`, `AC-110`–`AC-114`) |
-| `SEC-22` | Cloud pod spec uses non-root, read-only root, dropped capabilities, and RuntimeDefault seccomp, with writable mounts only at `models`, `.cache`, and `/tmp`. | C11 DockerRuntime + Helm | Planned (`DECISION-26`, `AC-117`–`AC-122`) |
-| `SEC-23` | `HF_TOKEN`, API-key references, and object-store credentials originate only from K8s Secrets or workload identity and never appear in YAML, image layers, CLI arguments, logs, or shared output. | C2 config + C11 + platform | Planned (`DECISION-26`, `AC-123`–`AC-130`) |
+| `SEC-20` | A missing or invalid API key is rejected by the gateway with `401` before the app receives the request, and no key value appears in app logs. | Gateway ingress + C7 ChatRoutes | Artifacts implemented by `DECISION-26`; live gateway enforcement unverified — platform gate (`AC-107`–`AC-109`, `AC-129`) |
+| `SEC-21` | `/health` and per-alias chat are the only public paths; `/admin/models*` is unreachable publicly and direct pod access is denied by NetworkPolicy. | Gateway ingress + C8 AdminRoutes | Artifacts implemented by `DECISION-26`; live cluster enforcement unverified — platform gate (`AC-110`–`AC-114`) |
+| `SEC-22` | Cloud pod spec uses non-root, read-only root, dropped capabilities, and RuntimeDefault seccomp, with writable mounts only at `models`, `.cache`, and `/tmp`. | C11 DockerRuntime + Helm | Artifacts implemented by `DECISION-26`; live pod admission unverified — platform gate (`AC-117`–`AC-122`) |
+| `SEC-23` | `HF_TOKEN`, API-key references, and object-store credentials originate only from K8s Secrets or workload identity and never appear in YAML, image layers, CLI arguments, logs, or shared output. | C2 config + C11 + platform | Artifacts implemented by `DECISION-26`; live secret enforcement unverified — platform gate (`AC-123`–`AC-130`) |
 | `SEC-24` | Rate limiting is explicitly deferred and its lock-exhaustion/download-abuse residual risk is recorded under `ASSUMPTION-21`; `ASSUMPTION-17` is not marked closed. | Product Lead + Security Engineer | Open by decision (`AC-155`–`AC-160`) |
 
 ## 8. Maintenance and review cadence
@@ -203,7 +204,7 @@ Each criterion is one observable behavior. `SEC-*` criteria define what must be 
 - Docker test gate: the original report run passed 110 tests; the `DECISION-24` gate passed all 136 tests (`Ran 136 tests ... OK`) with and without `private.txt`; the `DECISION-25` gate passed all 142 tests (`Ran 142 tests ... OK`) after a clean no-cache amd64 build; and the current Phase 2 gate passes all 174 tests (`Ran 174 tests ... OK`). Coverage includes idle retention, download hardening, native streaming, optional-token and Compose-boundary checks, dependency-lock and platform checks, sanitized stream errors, cancellation/lock cleanup, validation, cache-integrity, error-envelope, container-environment, and Phase 2 config/compute/cache/supply/artifact tests.
 - Compose gate: re-run for this report; `docker compose --profile serve config --no-interpolate` passed without printing `HF_TOKEN`. Re-check at every deployment prep and confirm the published host address remains `127.0.0.1:8000`.
 - Ignore gate: re-run for this report; `git check-ignore -v private.txt models/ .cache/responses/ terraform/aws/.terraform/` reports all paths ignored through `.gitignore`. Re-check before every commit.
-- This report was documentation-only when added; no runtime behavior was changed by adding it. Phase 2 mitigations were implemented and verified separately through `docs/requirements.md`, so a future mitigation must still run its own acceptance tests before changing this status table.
+- This report was documentation-only when added; no runtime behavior was changed by adding it. That scope applies to the original report task only and is superseded by `DECISION-21`–`DECISION-26`. Phase 2 mitigations were implemented and Docker-verifiable gates were run separately through `docs/requirements.md`; live platform gates remain, so a future mitigation must still run its own acceptance tests before changing this status table.
 
 ## 10. Approval status
 

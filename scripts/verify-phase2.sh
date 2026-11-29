@@ -15,24 +15,5 @@ docker compose run --rm dev git -C /workspace diff --check
 docker compose run --rm dev git -C /workspace check-ignore -v \
   private.txt models/ .cache/responses/
 
-if command -v helm >/dev/null 2>&1; then
-  echo "== Helm =="
-  helm lint helm/local-llm
-  helm template phase2 helm/local-llm \
-    --set gateway.enabled=true \
-    --set image.flavor=cpu \
-    --set modelSupply.syncEnabled=false >/dev/null
-  helm install phase2-dry helm/local-llm --dry-run=client \
-    --disable-openapi-validation \
-    --set gateway.enabled=true >/dev/null
-else
-  echo "helm not found; static chart checks still ran in the Docker test gate"
-fi
-
-if command -v terraform >/dev/null 2>&1; then
-  echo "== Terraform =="
-  terraform -chdir=terraform/aws init -backend=false -input=false
-  terraform -chdir=terraform/aws validate
-else
-  echo "terraform not found; static module checks still ran in the Docker test gate"
-fi
+echo "== Platform gates =="
+echo "Helm and Terraform CLI execution requires the approved containerized tool environment; it is not run by this Docker-only script. Static chart/module checks are covered by the Docker test gate."
