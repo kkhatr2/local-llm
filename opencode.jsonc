@@ -3,11 +3,13 @@
   // Default to a free OpenCode Console model. Change this ID to any of the
   // free model IDs listed below to switch the default.
   "model": "opencode/big-pickle",
+  // Start new sessions with the hierarchical product/requirements workflow.
+  "default_agent": "product-lead",
   "experimental": {
     // 1 = primary -> subagent (default)
     // 2 = primary -> subagent -> grandchild subagent
     // 3 = one extra hop; keep this small to prevent runaway recursion
-    "subagent_depth": 2
+    "subagent_depth": 3
   },
 
   // Free chat models currently listed in the OpenCode Console catalog:
@@ -57,7 +59,6 @@
       },
       "compatibility": {
         "streamUsage": false,
-        "supportsPromptCacheKey": true,
         "maxTokensField": "max_tokens"
       },
       "models": {
@@ -103,7 +104,6 @@
       },
       "compatibility": {
         "streamUsage": false,
-        "supportsPromptCacheKey": true,
         "maxTokensField": "max_tokens"
       },
       "models": {
@@ -149,7 +149,6 @@
       },
       "compatibility": {
         "streamUsage": false,
-        "supportsPromptCacheKey": true,
         "maxTokensField": "max_tokens"
       },
       "models": {
